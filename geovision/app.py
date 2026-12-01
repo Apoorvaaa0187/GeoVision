@@ -1,59 +1,346 @@
+
 import streamlit as st
-import cv2
+import torch
 import numpy as np
 from PIL import Image
+from torchvision import transforms
+from model import SiameseUNet
 
-st.set_page_config(page_title='GeoVision | Satellite Change Detection', page_icon='🛰️', layout='wide')
-st.title('🛰️ GeoVision')
-st.caption('Satellite Image Change Detection — compare two images of the same area over time.')
 
-with st.sidebar:
-    st.header('Detection settings')
-    threshold = st.slider('Difference threshold', 5, 100, 30, help='Higher values reduce sensitivity to small pixel differences.')
-    blur = st.slider('Noise smoothing', 0, 15, 5, step=2, help='Gaussian blur kernel size. Zero disables smoothing.')
-    st.info('This first version uses classical image processing as a baseline. A trained deep-learning model will be added in a later phase.')
+# =========================
+# PAGE CONFIG
+# =========================
+st.set_page_config(
+    page_title="GeoVision | Change Detection",
+    page_icon="🛰️",
+    layout="wide"
+)
 
-col1, col2 = st.columns(2)
-with col1:
-    before_file = st.file_uploader('Upload BEFORE image', type=['png', 'jpg', 'jpeg'], key='before')
-with col2:
-    after_file = st.file_uploader('Upload AFTER image', type=['png', 'jpg', 'jpeg'], key='after')
+# =========================
+# CUSTOM UI STYLING
+# =========================
+st.markdown("""
+<style>
+.stApp {
+    background: #0b1120;
+    color: #e5e7eb;
+}
 
+.block-container {
+    padding-top: 2rem;
+    padding-bottom: 2rem;
+    max-width: 1400px;
+}
+
+h1, h2, h3 {
+    color: #f8fafc;
+}
+
+[data-testid="stMetric"] {
+    background: #151e30;
+    border: 1px solid #263449;
+    padding: 18px;
+    border-radius: 14px;
+}
+
+[data-testid="stMetricLabel"] {
+    color: #94a3b8;
+}
+
+[data-testid="stMetricValue"] {
+    color: #38bdf8;
+}
+
+div[data-testid="stFileUploader"] {
+    background: #111a2b;
+    border: 1px solid #263449;
+    padding: 12px;
+    border-radius: 12px;
+}
+
+.stButton > button {
+    width: 100%;
+    background: linear-gradient(90deg, #2563eb, #0891b2);
+    color: white;
+    border: none;
+    border-radius: 10px;
+    padding: 0.75rem;
+    font-weight: 600;
+}
+
+.stButton > button:hover {
+    border: 1px solid #38bdf8;
+    color: white;
+}
+
+div[data-testid="stImage"] {
+    border-radius: 12px;
+}
+
+hr {
+    border-color: #263449;
+}
+
+</style>
+""", unsafe_allow_html=True)
+
+
+# =========================
+# MODEL CONFIG
+# =========================
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+IMAGE_SIZE = 256
+
+transform = transforms.Compose([
+    transforms.Resize((IMAGE_SIZE, IMAGE_SIZE)),
+    transforms.ToTensor()
+])
+
+
+@st.cache_resource
+def load_model():
+    model = SiameseUNet().to(DEVICE)
+
+    checkpoint = torch.load(
+        "checkpoints/geovision_best.pth",
+        map_location=DEVICE
+    )
+
+    model.load_state_dict(checkpoint)
+    model.eval()
+
+    return model
+
+
+model = load_model()
+
+
+# =========================
+# PREDICTION
+# =========================
+def predict_change(before_img, after_img):
+
+    before_img = before_img.convert("RGB")
+    after_img = after_img.convert("RGB")
+
+    before_tensor = transform(before_img).unsqueeze(0).to(DEVICE)
+    after_tensor = transform(after_img).unsqueeze(0).to(DEVICE)
+
+    with torch.no_grad():
+        output = model(before_tensor, after_tensor)
+        prediction = (torch.sigmoid(output) > 0.5).float()
+
+    mask = prediction.squeeze().cpu().numpy()
+
+    changed_pixels = int(np.count_nonzero(mask))
+    total_pixels = mask.size
+
+    change_percentage = (changed_pixels / total_pixels) * 100
+
+    # Resize AFTER image for model-aligned overlay
+    after_resized = after_img.resize((IMAGE_SIZE, IMAGE_SIZE))
+    after_array = np.array(after_resized).astype(np.float32) / 255.0
+
+    overlay = after_array.copy()
+    overlay[mask > 0] = (
+        0.55 * overlay[mask > 0] +
+        0.45 * np.array([1.0, 0.12, 0.12])
+    )
+
+    overlay = np.clip(overlay, 0, 1)
+
+    return mask, overlay, change_percentage, changed_pixels
+
+
+# =========================
+# HEADER
+# =========================
+st.markdown("# 🛰️ GeoVision")
+st.markdown(
+    "### Satellite Image Change Detection",
+)
+st.markdown(
+    "Analyze two satellite images of the same location to identify "
+    "potential changes over time."
+)
+
+st.markdown("---")
+
+st.markdown("""
+**AI Engine:** Siamese U-Net &nbsp;&nbsp;|&nbsp;&nbsp;
+**Dataset:** LEVIR-CD &nbsp;&nbsp;|&nbsp;&nbsp;
+**Task:** Binary Change Detection
+""")
+
+# =========================
+# IMAGE UPLOAD
+# =========================
+st.markdown("## 📤 Upload Satellite Images")
+
+upload_col1, upload_col2 = st.columns(2, gap="large")
+
+with upload_col1:
+    st.markdown("### 🕒 Before")
+    before_file = st.file_uploader(
+        "Upload the earlier satellite image",
+        type=["png", "jpg", "jpeg"],
+        key="before"
+    )
+
+with upload_col2:
+    st.markdown("### 🕒 After")
+    after_file = st.file_uploader(
+        "Upload the later satellite image",
+        type=["png", "jpg", "jpeg"],
+        key="after"
+    )
+
+
+# =========================
+# BEFORE / AFTER PREVIEW
+# =========================
 if before_file and after_file:
-    before = Image.open(before_file).convert('RGB')
-    after = Image.open(after_file).convert('RGB')
-    if before.size != after.size:
-        st.warning('The images have different dimensions. The AFTER image will be resized to match the BEFORE image.')
-        after = after.resize(before.size)
 
-    a = np.array(before)
-    b = np.array(after)
-    diff = cv2.absdiff(a, b)
-    gray = cv2.cvtColor(diff, cv2.COLOR_RGB2GRAY)
-    if blur > 0:
-        k = blur if blur % 2 else blur + 1
-        gray = cv2.GaussianBlur(gray, (k, k), 0)
-    _, mask = cv2.threshold(gray, threshold, 255, cv2.THRESH_BINARY)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-    overlay = b.copy()
-    overlay[mask > 0] = [255, 40, 40]
-    overlay = cv2.addWeighted(b, 0.65, overlay, 0.35, 0)
-    changed_pct = float(np.count_nonzero(mask)) / mask.size * 100
+    before_img = Image.open(before_file).convert("RGB")
+    after_img = Image.open(after_file).convert("RGB")
 
-    st.divider()
-    st.subheader('Results')
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric('Changed pixels', f'{np.count_nonzero(mask):,}')
-    c2.metric('Change coverage', f'{changed_pct:.2f}%')
-    c3.metric('Image dimensions', f'{before.width} × {before.height}')
-    c4.metric('Method', 'Pixel difference')
+    st.markdown("## 🖼️ Image Comparison")
 
-    v1, v2, v3, v4 = st.columns(4)
-    v1.image(a, caption='Before image', use_container_width=True)
-    v2.image(b, caption='After image', use_container_width=True)
-    v3.image(mask, caption='Change mask', use_container_width=True)
-    v4.image(overlay, caption='Changes highlighted', use_container_width=True)
+    preview_col1, preview_col2 = st.columns(2, gap="large")
+
+    with preview_col1:
+        st.markdown("**BEFORE IMAGE**")
+        st.image(
+            before_img,
+            use_container_width=True
+        )
+
+    with preview_col2:
+        st.markdown("**AFTER IMAGE**")
+        st.image(
+            after_img,
+            use_container_width=True
+        )
+
+    st.markdown("---")
+
+    # =========================
+    # DETECTION BUTTON
+    # =========================
+    if st.button("🔍 Analyze Changes", type="primary"):
+
+        with st.spinner("Analyzing satellite imagery..."):
+
+            mask, overlay, change_percentage, changed_pixels = predict_change(
+                before_img,
+                after_img
+            )
+
+        st.success("Change detection analysis completed.")
+
+        # =========================
+        # METRICS
+        # =========================
+        st.markdown("## 📊 Analysis Summary")
+
+        metric1, metric2, metric3 = st.columns(3, gap="large")
+
+        metric1.metric(
+            "Changed Area",
+            f"{change_percentage:.2f}%"
+        )
+
+        metric2.metric(
+            "Unchanged Area",
+            f"{100 - change_percentage:.2f}%"
+        )
+
+        metric3.metric(
+            "Changed Pixels",
+            f"{changed_pixels:,}"
+        )
+
+        st.markdown("---")
+
+        # =========================
+        # RESULTS
+        # =========================
+        st.markdown("## 🎯 Change Detection Results")
+
+        result_col1, result_col2 = st.columns(2, gap="large")
+
+        with result_col1:
+            st.markdown("### Predicted Change Mask")
+            st.image(
+                mask,
+                clamp=True,
+                use_container_width=True
+            )
+
+        with result_col2:
+            st.markdown("### Detected Changes")
+            st.image(
+                overlay,
+                clamp=True,
+                use_container_width=True
+            )
+
+        # =========================
+        # DOWNLOAD MASK
+        # =========================
+        mask_image = Image.fromarray(
+            (mask * 255).astype(np.uint8)
+        )
+
+        import io
+
+        buffer = io.BytesIO()
+        mask_image.save(buffer, format="PNG")
+
+        st.download_button(
+            label="⬇️ Download Change Mask",
+            data=buffer.getvalue(),
+            file_name="geovision_change_mask.png",
+            mime="image/png"
+        )
+
+        st.caption(
+            "Red regions represent areas predicted as changed by the model. "
+            "Predictions may include false positives or missed changes."
+        )
+
 else:
-    st.markdown('### How to use it')
-    st.write('1. Upload a BEFORE satellite image.\n2. Upload an AFTER image of the same location.\n3. Adjust sensitivity in the sidebar.\n4. Explore the change mask and overlay.')
-    st.info('Tip: use images of the same location, similar zoom, and similar alignment for meaningful results.')
+
+    st.markdown("---")
+
+    st.markdown("### How to use GeoVision")
+
+    step1, step2, step3 = st.columns(3)
+
+    with step1:
+        st.markdown("### ①")
+        st.markdown("**Upload Before**")
+        st.caption("Select the earlier satellite image.")
+
+    with step2:
+        st.markdown("### ②")
+        st.markdown("**Upload After**")
+        st.caption("Select the later image of the same location.")
+
+    with step3:
+        st.markdown("### ③")
+        st.markdown("**Analyze Changes**")
+        st.caption("Run the model to generate the change mask.")
+
+
+# =========================
+# FOOTER
+# =========================
+st.markdown("---")
+
+st.markdown(
+    "<div style='text-align:center;color:#64748b;padding:15px;'>"
+    "GeoVision · Deep Learning-Based Satellite Image Change Detection · Siamese U-Net"
+    "</div>",
+    unsafe_allow_html=True
+)
