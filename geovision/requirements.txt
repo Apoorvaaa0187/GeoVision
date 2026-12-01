@@ -5,3 +5,4 @@ Pillow
 matplotlib
 torch
 torchvision
+huggingface_hub

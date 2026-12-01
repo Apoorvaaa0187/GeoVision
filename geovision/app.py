@@ -101,18 +101,19 @@ transform = transforms.Compose([
 def load_model():
     model = SiameseUNet().to(DEVICE)
 
-    checkpoint = torch.load(
-        "checkpoints/geovision_best.pth",
-        map_location=DEVICE
+    checkpoint_path = hf_hub_download(
+        repo_id="Apoorva0187/GeoVision",
+        filename="geovision_best.pth"
     )
 
+    checkpoint = torch.load(checkpoint_path, map_location=DEVICE)
     model.load_state_dict(checkpoint)
     model.eval()
 
     return model
 
 
-model = load_model()
+model = from huggingface_hub import hf_hub_download
 
 
 # =========================
