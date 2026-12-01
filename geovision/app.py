@@ -5,7 +5,7 @@ import numpy as np
 from PIL import Image
 from torchvision import transforms
 from model import SiameseUNet
-
+from huggingface_hub import hf_hub_download
 
 # =========================
 # PAGE CONFIG
@@ -112,9 +112,7 @@ def load_model():
 
     return model
 
-
-model = from huggingface_hub import hf_hub_download
-
+model = load_model()
 
 # =========================
 # PREDICTION
