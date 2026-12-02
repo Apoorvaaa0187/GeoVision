@@ -127,8 +127,3 @@ Upload the earlier and later satellite images to generate the predicted change m
 - Explore stronger change detection architectures
 - Improve visualization and interpretability
 - Expand the application for larger satellite image inputs
-
-## Author
-
-**Apoorva Chaudhary**  
-Computer Science Engineering Student
